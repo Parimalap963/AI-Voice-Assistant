@@ -7,6 +7,11 @@ import { DEFAULT_LANGUAGE, getLanguageConfig, isSupportedLanguageCode } from "@/
 import { checkRateLimit, getClientIdentifier } from "@/lib/rate-limit";
 import { generateChatWithSarvam, SarvamApiError, type SarvamChatMessage } from "@/lib/sarvam";
 import { parseStructuredAssistantOutput } from "@/lib/speech-text";
+import {
+  buildSupabaseErrorResponse,
+  getSupabaseActionableHint,
+  logSupabaseError,
+} from "@/lib/supabase/diagnostics";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { SupportedLanguageCode } from "@/lib/types";
 import { buildWebsiteContext } from "@/lib/website-context";
@@ -88,29 +93,37 @@ export async function POST(request: Request) {
   if (supabase) {
     const {
       data: { user: authUser },
+      error: authError,
     } = await supabase.auth.getUser();
+    if (authError) {
+      logSupabaseError("chat.auth", authError);
+    }
     user = authUser;
   }
 
   // Authenticated persistence flow (strictly scoped by auth.uid() + RLS)
   if (supabase && user) {
-    const { data: profile } = await supabase
+    const { data: profile, error: profileError } = await supabase
       .from("profiles")
       .select("display_name, preferred_language")
       .eq("id", user.id)
       .maybeSingle();
 
-    if (profile?.display_name) {
+    if (profileError) {
+      logSupabaseError("chat.profiles.select", profileError);
+    } else if (profile?.display_name) {
       userDisplayName = profile.display_name;
     }
 
-    const { data: prefs } = await supabase
+    const { data: prefs, error: prefsError } = await supabase
       .from("user_preferences")
       .select("preference_key, preference_value")
       .eq("user_id", user.id)
       .limit(20);
 
-    if (prefs && prefs.length > 0) {
+    if (prefsError) {
+      logSupabaseError("chat.user_preferences.select", prefsError);
+    } else if (prefs && prefs.length > 0) {
       userPreferencesSummary = prefs
         .map((p) => `- ${p.preference_key}: ${JSON.stringify(p.preference_value)}`)
         .join("\n");
@@ -125,7 +138,22 @@ export async function POST(request: Request) {
         .eq("user_id", user.id)
         .maybeSingle();
 
-      if (convErr || !conv) {
+      if (convErr) {
+        logSupabaseError("chat.conversations.verify", convErr);
+        return NextResponse.json(
+          {
+            ...buildSupabaseErrorResponse(
+              "Could not verify the conversation record.",
+              "DB_QUERY_ERROR",
+              convErr,
+            ),
+            retryable: true,
+          },
+          { status: 500 },
+        );
+      }
+
+      if (!conv) {
         return NextResponse.json(
           {
             error: "Conversation not found or you do not have access to it.",
@@ -137,14 +165,16 @@ export async function POST(request: Request) {
       }
       persistedConversationId = conv.id;
 
-      const { data: recentRows } = await supabase
+      const { data: recentRows, error: recentErr } = await supabase
         .from("messages")
         .select("role, content")
         .eq("conversation_id", conv.id)
         .order("created_at", { ascending: false })
         .limit(maxHistory);
 
-      if (recentRows) {
+      if (recentErr) {
+        logSupabaseError("chat.messages.history", recentErr);
+      } else if (recentRows) {
         contextMessages = recentRows
           .reverse()
           .filter((r) => r.role === "user" || r.role === "assistant")
@@ -161,10 +191,14 @@ export async function POST(request: Request) {
         .single();
 
       if (createErr || !newConv) {
+        logSupabaseError("chat.conversations.insert", createErr);
         return NextResponse.json(
           {
-            error: "Could not create a conversation record. Verify your Supabase schema and RLS policies.",
-            code: "DB_CREATE_ERROR",
+            ...buildSupabaseErrorResponse(
+              "Could not create a conversation record. Verify your Supabase schema and RLS policies.",
+              "DB_CREATE_ERROR",
+              createErr,
+            ),
             retryable: true,
           },
           { status: 500 },
@@ -215,10 +249,12 @@ export async function POST(request: Request) {
 
     let savedUserMessageId: string | undefined;
     let savedAssistantMessageId: string | undefined;
+    let persisted = false;
+    let persistenceWarning: string | undefined;
     const nowIso = new Date().toISOString();
 
     if (supabase && user && persistedConversationId) {
-      const { data: insertedRows } = await supabase
+      const { data: insertedRows, error: msgInsertErr } = await supabase
         .from("messages")
         .insert([
           {
@@ -236,7 +272,13 @@ export async function POST(request: Request) {
         ])
         .select("id, role");
 
-      if (insertedRows) {
+      if (msgInsertErr) {
+        logSupabaseError("chat.messages.insert", msgInsertErr);
+        persistenceWarning =
+          getSupabaseActionableHint(msgInsertErr) ??
+          "Messages could not be saved to Supabase.";
+      } else if (insertedRows && insertedRows.length > 0) {
+        persisted = true;
         savedUserMessageId = insertedRows.find((r) => r.role === "user")?.id;
         savedAssistantMessageId = insertedRows.find((r) => r.role === "assistant")?.id;
       }
@@ -247,7 +289,8 @@ export async function POST(request: Request) {
       language,
       model: completion.model,
       conversationId: persistedConversationId,
-      persisted: Boolean(persistedConversationId),
+      persisted,
+      ...(persistenceWarning ? { persistenceWarning } : {}),
       action,
       sarvamTtsSupported: langConfig.sarvamTtsSupported,
       userMessageId: savedUserMessageId,

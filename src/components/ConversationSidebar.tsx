@@ -21,6 +21,9 @@ interface ConversationSidebarProps {
   activeConversationId: string | null;
   user: AuthUserSummary | null;
   supabaseConfigured: boolean;
+  historyLoading: boolean;
+  historyError: string | null;
+  onRetryHistory: () => void;
   onSelectConversation: (id: string) => void;
   onNewConversation: () => void;
   onDeleteConversation: (conv: ConversationSummary) => void;
@@ -36,6 +39,9 @@ export function ConversationSidebar({
   activeConversationId,
   user,
   supabaseConfigured,
+  historyLoading,
+  historyError,
+  onRetryHistory,
   onSelectConversation,
   onNewConversation,
   onDeleteConversation,
@@ -114,6 +120,24 @@ export function ConversationSidebar({
           ) : !user ? (
             <p className="rounded-xl border border-slate-800 bg-slate-900/50 p-3 text-xs leading-relaxed text-slate-400">
               Sign in to access your private, RLS-protected conversation history.
+            </p>
+          ) : historyError ? (
+            <div
+              role="alert"
+              className="space-y-2 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-xs leading-relaxed text-rose-100"
+            >
+              <p>{historyError}</p>
+              <button
+                type="button"
+                onClick={onRetryHistory}
+                className="cursor-pointer rounded-lg border border-rose-300/35 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/25"
+              >
+                Retry
+              </button>
+            </div>
+          ) : historyLoading ? (
+            <p className="px-2 py-3 text-xs text-slate-400">
+              Loading conversation history...
             </p>
           ) : conversations.length === 0 ? (
             <p className="px-2 py-3 text-xs text-slate-500">

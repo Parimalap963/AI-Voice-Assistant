@@ -45,6 +45,17 @@ create table if not exists public.user_preferences (
   constraint user_preferences_user_key_unique unique (user_id, preference_key)
 );
 
+-- =============================================================================
+-- Safe idempotent migrations for pre-existing partial tables
+-- (Does not drop tables or delete any existing data.)
+-- =============================================================================
+
+alter table public.conversations
+  add column if not exists updated_at timestamptz not null default now();
+
+alter table public.messages
+  add column if not exists language text not null default 'en-IN';
+
 -- Indexes for fast lookups
 create index if not exists idx_conversations_user_updated
   on public.conversations (user_id, updated_at desc);
@@ -206,3 +217,28 @@ drop policy if exists "user_preferences_delete_own" on public.user_preferences;
 create policy "user_preferences_delete_own"
   on public.user_preferences for delete
   using (auth.uid() = user_id);
+
+-- =============================================================================
+-- Table-level GRANTs (fixes PostgreSQL 42501 "permission denied for table ...")
+-- Least privilege: anon has NO access; authenticated is strictly gated by RLS.
+-- =============================================================================
+
+grant usage on schema public to anon, authenticated, service_role;
+
+revoke all on public.profiles from anon;
+revoke all on public.conversations from anon;
+revoke all on public.messages from anon;
+revoke all on public.user_preferences from anon;
+
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.conversations to authenticated;
+grant select, insert, delete on public.messages to authenticated;
+grant select, insert, update, delete on public.user_preferences to authenticated;
+
+grant all on public.profiles to service_role;
+grant all on public.conversations to service_role;
+grant all on public.messages to service_role;
+grant all on public.user_preferences to service_role;
+
+-- Refresh PostgREST schema cache so new tables/columns are visible immediately
+notify pgrst, 'reload schema';

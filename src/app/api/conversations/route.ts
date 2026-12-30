@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+  buildSupabaseErrorResponse,
+  logSupabaseError,
+} from "@/lib/supabase/diagnostics";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -23,7 +27,11 @@ export async function GET() {
 
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
+  if (authError) {
+    logSupabaseError("conversations.GET.auth", authError);
+  }
   if (!user) {
     return NextResponse.json(
       { error: "Authentication required.", code: "UNAUTHORIZED" },
@@ -39,8 +47,13 @@ export async function GET() {
     .limit(50);
 
   if (error) {
+    logSupabaseError("conversations.GET.select", error);
     return NextResponse.json(
-      { error: "Unable to load conversations.", code: "DB_QUERY_ERROR" },
+      buildSupabaseErrorResponse(
+        "Unable to load conversations.",
+        "DB_QUERY_ERROR",
+        error,
+      ),
       { status: 500 },
     );
   }
@@ -62,7 +75,11 @@ export async function POST(request: Request) {
 
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
+  if (authError) {
+    logSupabaseError("conversations.POST.auth", authError);
+  }
   if (!user) {
     return NextResponse.json(
       { error: "Authentication required.", code: "UNAUTHORIZED" },
@@ -99,8 +116,13 @@ export async function POST(request: Request) {
     .single();
 
   if (error || !data) {
+    logSupabaseError("conversations.POST.insert", error);
     return NextResponse.json(
-      { error: "Failed to create conversation.", code: "DB_INSERT_ERROR" },
+      buildSupabaseErrorResponse(
+        "Failed to create conversation.",
+        "DB_INSERT_ERROR",
+        error,
+      ),
       { status: 500 },
     );
   }

@@ -58,6 +58,40 @@ test("Supabase schema enables RLS and defines all four required tables", () => {
   }
   assert.ok(sql.includes("auth.uid()"), "RLS policies must enforce auth.uid()");
   assert.ok(sql.includes("gen_random_uuid()"), "UUID primary keys expected");
+  assert.ok(
+    sql.includes("grant select, insert, update, delete on public.conversations to authenticated"),
+    "Authenticated role must have DML grants on conversations (still gated by RLS)",
+  );
+  assert.ok(
+    sql.includes("grant select, insert, delete on public.messages to authenticated"),
+    "Authenticated role must have DML grants on messages (still gated by RLS)",
+  );
+  assert.ok(
+    sql.includes("add column if not exists updated_at"),
+    "Schema must idempotently add missing updated_at column",
+  );
+  assert.ok(
+    sql.includes("add column if not exists language"),
+    "Schema must idempotently add missing language column",
+  );
+  assert.ok(sql.includes("notify pgrst, 'reload schema'"));
+});
+
+test("chat and conversation routes log Supabase errors and check message insert errors", () => {
+  const chatSource = readFileSync(new URL("../src/app/api/chat/route.ts", import.meta.url), "utf8");
+  const convSource = readFileSync(
+    new URL("../src/app/api/conversations/route.ts", import.meta.url),
+    "utf8",
+  );
+  const convByIdSource = readFileSync(
+    new URL("../src/app/api/conversations/[id]/route.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(chatSource.includes("msgInsertErr"));
+  assert.ok(chatSource.includes("persistenceWarning"));
+  assert.ok(chatSource.includes("logSupabaseError"));
+  assert.ok(convSource.includes("logSupabaseError"));
+  assert.ok(convByIdSource.includes("logSupabaseError"));
 });
 
 test("action engine enforces confirmation on sensitive actions and route allowlisting", () => {

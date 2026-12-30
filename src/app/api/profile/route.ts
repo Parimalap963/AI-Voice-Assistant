@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { isSupportedLanguageCode, isValidBulbulV3Speaker } from "@/lib/languages";
+import { logSupabaseError } from "@/lib/supabase/diagnostics";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -33,17 +34,25 @@ export async function GET() {
     );
   }
 
-  const [{ data: profile }, { data: preferences }] = await Promise.all([
-    supabase
-      .from("profiles")
-      .select("id, display_name, preferred_language, created_at")
-      .eq("id", user.id)
-      .maybeSingle(),
-    supabase
-      .from("user_preferences")
-      .select("preference_key, preference_value, updated_at")
-      .eq("user_id", user.id),
-  ]);
+  const [{ data: profile, error: profileErr }, { data: preferences, error: prefsErr }] =
+    await Promise.all([
+      supabase
+        .from("profiles")
+        .select("id, display_name, preferred_language, created_at")
+        .eq("id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("user_preferences")
+        .select("preference_key, preference_value, updated_at")
+        .eq("user_id", user.id),
+    ]);
+
+  if (profileErr) {
+    logSupabaseError("profile.GET.profiles", profileErr);
+  }
+  if (prefsErr) {
+    logSupabaseError("profile.GET.user_preferences", prefsErr);
+  }
 
   return NextResponse.json({
     profile: profile ?? {
@@ -101,10 +110,13 @@ export async function PATCH(request: Request) {
   }
 
   if (Object.keys(profilePatch).length > 0) {
-    await supabase.from("profiles").upsert({
+    const { error: upsertProfileErr } = await supabase.from("profiles").upsert({
       id: user.id,
       ...profilePatch,
     });
+    if (upsertProfileErr) {
+      logSupabaseError("profile.PATCH.profiles", upsertProfileErr);
+    }
   }
 
   const prefUpserts: Array<{
@@ -149,9 +161,12 @@ export async function PATCH(request: Request) {
   }
 
   if (prefUpserts.length > 0) {
-    await supabase
+    const { error: upsertPrefsErr } = await supabase
       .from("user_preferences")
       .upsert(prefUpserts, { onConflict: "user_id,preference_key" });
+    if (upsertPrefsErr) {
+      logSupabaseError("profile.PATCH.user_preferences", upsertPrefsErr);
+    }
   }
 
   return NextResponse.json({ saved: true });

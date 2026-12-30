@@ -54,9 +54,13 @@ export function JarvisDashboard() {
       voiceRef.current?.stopPlayback();
       voiceRef.current?.setThinkingState();
 
+      const currentConversationId = session.user
+        ? session.activeConversationIdRef.current
+        : null;
+
       const tempUserMsg: ChatMessage = {
         id: `local-user-${Date.now()}`,
-        conversation_id: session.activeConversationId ?? "guest",
+        conversation_id: currentConversationId ?? "guest",
         role: "user",
         content,
         language: activeLang,
@@ -77,7 +81,7 @@ export function JarvisDashboard() {
           body: JSON.stringify({
             message: content,
             language: activeLang,
-            conversationId: session.user ? session.activeConversationId : null,
+            conversationId: currentConversationId,
             currentPage: "/",
             history: session.user ? undefined : historySnapshot,
           }),
@@ -87,6 +91,8 @@ export function JarvisDashboard() {
           reply?: string;
           language?: SupportedLanguageCode;
           conversationId?: string | null;
+          persisted?: boolean;
+          persistenceWarning?: string;
           action?: JarvisActionProposal | null;
           assistantMessageId?: string;
           createdAt?: string;
@@ -102,9 +108,18 @@ export function JarvisDashboard() {
           return;
         }
 
-        if (data.conversationId && data.conversationId !== session.activeConversationId) {
+        if (
+          data.conversationId &&
+          data.conversationId !== session.activeConversationIdRef.current
+        ) {
           session.setActiveConversationId(data.conversationId);
           void session.loadConversations();
+        } else if (data.conversationId && data.persisted) {
+          void session.loadConversations();
+        }
+
+        if (data.persistenceWarning) {
+          setStatusNotice(data.persistenceWarning);
         }
 
         let spokenSource: "sarvam" | "browser_fallback" | "text_only" = "text_only";
@@ -312,6 +327,11 @@ export function JarvisDashboard() {
           activeConversationId={session.activeConversationId}
           user={session.user}
           supabaseConfigured={Boolean(session.health?.supabaseConfigured)}
+          historyLoading={session.historyLoading}
+          historyError={session.historyError}
+          onRetryHistory={() => {
+            void session.loadConversations();
+          }}
           onSelectConversation={(id) => {
             void session.selectConversation(id);
           }}

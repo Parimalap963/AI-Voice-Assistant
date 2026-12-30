@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_LANGUAGE, isSupportedLanguageCode } from "@/lib/languages";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import type {
@@ -32,20 +32,44 @@ export function useJarvisSession() {
   const [user, setUser] = useState<AuthUserSummary | null>(null);
   const [authLoading, setAuthLoading] = useState(() => Boolean(supabase));
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [activeConversationId, setActiveConversationIdState] = useState<string | null>(null);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const lastHydratedUserIdRef = useRef<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [loadingConversation, setLoadingConversation] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const setActiveConversationId = useCallback((id: string | null) => {
+    activeConversationIdRef.current = id;
+    setActiveConversationIdState(id);
+  }, []);
 
   const loadConversations = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError(null);
     try {
       const res = await fetch("/api/conversations", { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as { conversations?: ConversationSummary[] };
-        setConversations(data.conversations ?? []);
+      const data = (await res.json().catch(() => ({}))) as {
+        conversations?: ConversationSummary[];
+        error?: string;
+        code?: string;
+      };
+      if (!res.ok) {
+        const message =
+          data.error || `Unable to load conversation history (${res.status}).`;
+        setHistoryError(message);
+        if (process.env.NODE_ENV !== "production") {
+          console.warn("[JARVIS:history]", { status: res.status, code: data.code, message });
+        }
+        return;
       }
+      setConversations(data.conversations ?? []);
     } catch {
-      // Safe no-op
+      setHistoryError("Network error while loading conversation history.");
+    } finally {
+      setHistoryLoading(false);
     }
   }, []);
 
@@ -115,24 +139,40 @@ export function useJarvisSession() {
 
     let mounted = true;
 
+    const hydrateSignedInUser = (authUser: {
+      id: string;
+      email?: string | null;
+      user_metadata?: Record<string, unknown>;
+    }) => {
+      setUser({
+        id: authUser.id,
+        email: authUser.email ?? "",
+        displayName:
+          (authUser.user_metadata?.display_name as string | undefined) ||
+          authUser.email?.split("@")[0] ||
+          "User",
+      });
+      if (lastHydratedUserIdRef.current !== authUser.id) {
+        lastHydratedUserIdRef.current = authUser.id;
+        void loadConversations();
+        void loadProfileAndPreferences();
+      }
+    };
+
     supabase.auth
       .getUser()
-      .then(({ data: { user: authUser } }) => {
+      .then(({ data: { user: authUser }, error }) => {
         if (!mounted) return;
+        if (error && process.env.NODE_ENV !== "production") {
+          console.warn("[JARVIS:auth]", { message: error.message });
+        }
         if (authUser) {
-          setUser({
-            id: authUser.id,
-            email: authUser.email ?? "",
-            displayName:
-              (authUser.user_metadata?.display_name as string | undefined) ||
-              authUser.email?.split("@")[0] ||
-              "User",
-          });
-          void loadConversations();
-          void loadProfileAndPreferences();
+          hydrateSignedInUser(authUser);
         } else {
+          lastHydratedUserIdRef.current = null;
           setUser(null);
           setConversations([]);
+          setHistoryError(null);
         }
       })
       .finally(() => {
@@ -145,19 +185,12 @@ export function useJarvisSession() {
       if (!mounted) return;
       const authUser = session?.user;
       if (authUser) {
-        setUser({
-          id: authUser.id,
-          email: authUser.email ?? "",
-          displayName:
-            (authUser.user_metadata?.display_name as string | undefined) ||
-            authUser.email?.split("@")[0] ||
-            "User",
-        });
-        void loadConversations();
-        void loadProfileAndPreferences();
+        hydrateSignedInUser(authUser);
       } else {
+        lastHydratedUserIdRef.current = null;
         setUser(null);
         setConversations([]);
+        setHistoryError(null);
         setActiveConversationId(null);
         setMessages([]);
       }
@@ -167,35 +200,58 @@ export function useJarvisSession() {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [supabase, loadConversations, loadProfileAndPreferences]);
+  }, [supabase, loadConversations, loadProfileAndPreferences, setActiveConversationId]);
 
-  const selectConversation = useCallback(async (conversationId: string) => {
-    setLoadingConversation(true);
-    try {
-      const res = await fetch(`/api/conversations/${conversationId}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        conversation: ConversationSummary;
-        messages: ChatMessage[];
-      };
-      setActiveConversationId(data.conversation.id);
-      setMessages(
-        (data.messages ?? []).map((m) => ({
-          ...m,
-          language: isSupportedLanguageCode(m.language) ? m.language : DEFAULT_LANGUAGE,
-        })),
-      );
-    } finally {
-      setLoadingConversation(false);
-    }
-  }, []);
+  const selectConversation = useCallback(
+    async (conversationId: string) => {
+      setLoadingConversation(true);
+      setHistoryError(null);
+      try {
+        const res = await fetch(`/api/conversations/${conversationId}`, {
+          cache: "no-store",
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          conversation?: ConversationSummary;
+          messages?: ChatMessage[];
+          error?: string;
+          code?: string;
+        };
+        if (!res.ok || !data.conversation) {
+          setHistoryError(
+            data.error || `Could not open conversation (${res.status}).`,
+          );
+          if (process.env.NODE_ENV !== "production") {
+            console.warn("[JARVIS:selectConversation]", {
+              status: res.status,
+              code: data.code,
+              error: data.error,
+            });
+          }
+          return;
+        }
+        setActiveConversationId(data.conversation.id);
+        setMessages(
+          (data.messages ?? []).map((m) => ({
+            ...m,
+            language: isSupportedLanguageCode(m.language)
+              ? m.language
+              : DEFAULT_LANGUAGE,
+          })),
+        );
+      } catch {
+        setHistoryError("Network error while loading conversation messages.");
+      } finally {
+        setLoadingConversation(false);
+      }
+    },
+    [setActiveConversationId],
+  );
 
   const startNewConversation = useCallback(() => {
     setActiveConversationId(null);
     setMessages([]);
-  }, []);
+    setHistoryError(null);
+  }, [setActiveConversationId]);
 
   const deleteConversation = useCallback(
     async (conversationId: string) => {
@@ -204,13 +260,13 @@ export function useJarvisSession() {
       });
       if (!res.ok) return false;
       setConversations((prev) => prev.filter((c) => c.id !== conversationId));
-      if (activeConversationId === conversationId) {
+      if (activeConversationIdRef.current === conversationId) {
         setActiveConversationId(null);
         setMessages([]);
       }
       return true;
     },
-    [activeConversationId],
+    [setActiveConversationId],
   );
 
   const updatePreferences = useCallback(
@@ -237,11 +293,13 @@ export function useJarvisSession() {
   const signOut = useCallback(async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
+    lastHydratedUserIdRef.current = null;
     setUser(null);
     setConversations([]);
+    setHistoryError(null);
     setActiveConversationId(null);
     setMessages([]);
-  }, [supabase]);
+  }, [supabase, setActiveConversationId]);
 
   return {
     supabase,
@@ -250,6 +308,7 @@ export function useJarvisSession() {
     authLoading,
     conversations,
     activeConversationId,
+    activeConversationIdRef,
     setActiveConversationId,
     messages,
     setMessages,
@@ -257,6 +316,8 @@ export function useJarvisSession() {
     updatePreferences,
     setLanguage,
     loadingConversation,
+    historyLoading,
+    historyError,
     loadConversations,
     selectConversation,
     startNewConversation,

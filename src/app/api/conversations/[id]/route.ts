@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+  buildSupabaseErrorResponse,
+  logSupabaseError,
+} from "@/lib/supabase/diagnostics";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -31,7 +35,11 @@ export async function GET(
 
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
+  if (authError) {
+    logSupabaseError("conversations[id].GET.auth", authError);
+  }
   if (!user) {
     return NextResponse.json(
       { error: "Authentication required.", code: "UNAUTHORIZED" },
@@ -46,7 +54,19 @@ export async function GET(
     .eq("user_id", user.id)
     .maybeSingle();
 
-  if (convError || !conversation) {
+  if (convError) {
+    logSupabaseError("conversations[id].GET.conversation", convError);
+    return NextResponse.json(
+      buildSupabaseErrorResponse(
+        "Unable to load conversation.",
+        "DB_QUERY_ERROR",
+        convError,
+      ),
+      { status: 500 },
+    );
+  }
+
+  if (!conversation) {
     return NextResponse.json(
       { error: "Conversation not found.", code: "NOT_FOUND" },
       { status: 404 },
@@ -61,8 +81,13 @@ export async function GET(
     .limit(100);
 
   if (msgError) {
+    logSupabaseError("conversations[id].GET.messages", msgError);
     return NextResponse.json(
-      { error: "Failed to load messages.", code: "DB_QUERY_ERROR" },
+      buildSupabaseErrorResponse(
+        "Failed to load messages.",
+        "DB_QUERY_ERROR",
+        msgError,
+      ),
       { status: 500 },
     );
   }
@@ -95,7 +120,11 @@ export async function PATCH(
 
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
+  if (authError) {
+    logSupabaseError("conversations[id].PATCH.auth", authError);
+  }
   if (!user) {
     return NextResponse.json(
       { error: "Authentication required.", code: "UNAUTHORIZED" },
@@ -129,9 +158,21 @@ export async function PATCH(
     .select("id, user_id, title, created_at, updated_at")
     .maybeSingle();
 
-  if (error || !data) {
+  if (error) {
+    logSupabaseError("conversations[id].PATCH.update", error);
     return NextResponse.json(
-      { error: "Conversation not found or update failed.", code: "NOT_FOUND" },
+      buildSupabaseErrorResponse(
+        "Unable to update conversation.",
+        "DB_UPDATE_ERROR",
+        error,
+      ),
+      { status: 500 },
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: "Conversation not found.", code: "NOT_FOUND" },
       { status: 404 },
     );
   }
@@ -161,7 +202,11 @@ export async function DELETE(
 
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
+  if (authError) {
+    logSupabaseError("conversations[id].DELETE.auth", authError);
+  }
   if (!user) {
     return NextResponse.json(
       { error: "Authentication required.", code: "UNAUTHORIZED" },
@@ -176,8 +221,13 @@ export async function DELETE(
     .eq("user_id", user.id);
 
   if (error) {
+    logSupabaseError("conversations[id].DELETE.delete", error);
     return NextResponse.json(
-      { error: "Unable to delete conversation.", code: "DB_DELETE_ERROR" },
+      buildSupabaseErrorResponse(
+        "Unable to delete conversation.",
+        "DB_DELETE_ERROR",
+        error,
+      ),
       { status: 500 },
     );
   }
