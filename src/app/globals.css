@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-inter), "Inter", system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-space-grotesk), "Space Grotesk", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --bg-obsidian: #050810;
+  --bg-panel: rgba(11, 17, 29, 0.74);
+  --bg-panel-solid: #0b111d;
+  --border-subtle: rgba(148, 197, 255, 0.14);
+  --border-strong: rgba(56, 189, 248, 0.38);
+  --text-primary: #eef4ff;
+  --text-secondary: #9bb0cb;
+  --text-muted: #6f86a6;
+  --accent-cyan: #38bdf8;
+  --accent-gold: #e2b96f;
+  --accent-emerald: #34d399;
+  --accent-error: #fb7185;
+  --color-scrollbar-track: #080d18;
+  --color-scrollbar-thumb: #334561;
+  accent-color: var(--accent-cyan);
+  scrollbar-color: var(--color-scrollbar-thumb) var(--color-scrollbar-track);
+}
+
+html,
+body {
+  background-color: var(--bg-obsidian);
+  color: var(--text-primary);
+  min-height: 100%;
+  overflow-x: clip;
+}
+
+body {
+  background-image:
+    radial-gradient(60rem 36rem at 50% -10%, rgba(56, 189, 248, 0.13), transparent 62%),
+    radial-gradient(42rem 30rem at 88% 18%, rgba(226, 185, 111, 0.06), transparent 60%),
+    radial-gradient(38rem 28rem at 12% 85%, rgba(14, 165, 233, 0.07), transparent 62%);
+  background-attachment: fixed;
+}
+
+/* Subtle architectural HUD grid */
+.jarvis-grid-bg {
+  background-image:
+    linear-gradient(rgba(148, 197, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 197, 255, 0.03) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.glass-panel {
+  background: var(--bg-panel);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Visually hidden helper for screen readers */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Accessible high-contrast focus ring */
+:where(a:any-link, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* Native <dialog> scroll containment & refined backdrop */
+dialog.jarvis-dialog {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text-primary);
+  max-width: min(92vw, 34rem);
+  width: 100%;
+  margin: auto;
+}
+
+dialog.jarvis-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.jarvis-dialog::backdrop {
+  background: rgba(3, 6, 12, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Opt-in compositor animations honoring reduced motion */
+@keyframes jarvis-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes jarvis-spin-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes jarvis-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+.orb-spin-slow {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: jarvis-spin 24s linear infinite;
+  }
+}
+
+.orb-spin-fast {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: jarvis-spin 2.2s linear infinite;
+  }
+}
+
+.orb-spin-reverse {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: jarvis-spin-reverse 18s linear infinite;
+  }
+}
+
+.orb-pulse {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: jarvis-pulse 2.2s ease-in-out infinite;
+  }
+}
+
+/* Legacy scrollbar fallback for browsers without scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  .jarvis-scroll {
+    scrollbar-width: auto;
+  }
+  .jarvis-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .jarvis-scroll::-webkit-scrollbar-thumb {
+    background: var(--color-scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .jarvis-scroll::-webkit-scrollbar-track {
+    background: var(--color-scrollbar-track);
+  }
+}
