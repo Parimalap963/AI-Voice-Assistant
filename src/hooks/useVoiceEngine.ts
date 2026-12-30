@@ -117,11 +117,18 @@ export function useVoiceEngine(options: UseVoiceEngineOptions) {
       cancelAnimationFrame(playbackRafRef.current);
       playbackRafRef.current = null;
     }
-    if (activeAudioRef.current) {
-      activeAudioRef.current.pause();
-      activeAudioRef.current.src = "";
-      activeAudioRef.current.load();
-      activeAudioRef.current = null;
+    const audio = activeAudioRef.current;
+    activeAudioRef.current = null;
+    if (audio) {
+      // Detach handlers BEFORE clearing src/calling load() so browsers do not
+      // asynchronously fire a bogus MEDIA_ERR_SRC_NOT_SUPPORTED error event.
+      audio.onended = null;
+      audio.onerror = null;
+      audio.onpause = null;
+      audio.onplay = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
     }
     if (activeAudioUrlRef.current) {
       URL.revokeObjectURL(activeAudioUrlRef.current);
@@ -164,8 +171,28 @@ export function useVoiceEngine(options: UseVoiceEngineOptions) {
     }
   }, [playback.source, stopWaveformLoops]);
 
+  const runPlaybackAnalyserLoop = useCallback((analyser: AnalyserNode) => {
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const tick = () => {
+      if (!activeAudioRef.current || activeAudioRef.current.paused) {
+        return;
+      }
+      analyser.getByteFrequencyData(bins);
+      const bars = Array.from({ length: 24 }, (_, idx) => {
+        const val = bins[idx % bins.length] ?? 0;
+        return Math.max(0.08, Math.min(1, val / 220));
+      });
+      setAudioLevels(bars);
+      playbackRafRef.current = requestAnimationFrame(tick);
+    };
+    playbackRafRef.current = requestAnimationFrame(tick);
+  }, []);
+
   const resumePlayback = useCallback(() => {
     if (playback.source === "sarvam" && activeAudioRef.current) {
+      if (playbackCtxRef.current && playbackCtxRef.current.state === "suspended") {
+        void playbackCtxRef.current.resume().catch(() => {});
+      }
       activeAudioRef.current
         .play()
         .then(() => {
@@ -283,39 +310,39 @@ export function useVoiceEngine(options: UseVoiceEngineOptions) {
     }
   }, []);
 
-  const startPlaybackAnalyser = useCallback((audio: HTMLAudioElement) => {
-    try {
-      const AudioContextCtor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioContextCtor) return;
-      const ctx = new AudioContextCtor();
-      const source = ctx.createMediaElementSource(audio);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64;
-      source.connect(analyser);
-      analyser.connect(ctx.destination);
-      playbackCtxRef.current = ctx;
-      waveformSourceRef.current = source;
-
-      const bins = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (!activeAudioRef.current || activeAudioRef.current.paused) {
+  const startPlaybackAnalyser = useCallback(
+    async (audio: HTMLAudioElement) => {
+      try {
+        const AudioContextCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        if (!AudioContextCtor) return;
+        const ctx = new AudioContextCtor();
+        if (ctx.state === "suspended") {
+          await ctx.resume().catch(() => {});
+        }
+        // Only wire createMediaElementSource if the AudioContext is actually running
+        // and this audio element is still active; otherwise native audio stays audible.
+        if (ctx.state !== "running" || activeAudioRef.current !== audio) {
+          ctx.close().catch(() => {});
           return;
         }
-        analyser.getByteFrequencyData(bins);
-        const bars = Array.from({ length: 24 }, (_, idx) => {
-          const val = bins[idx % bins.length] ?? 0;
-          return Math.max(0.08, Math.min(1, val / 220));
-        });
-        setAudioLevels(bars);
-        playbackRafRef.current = requestAnimationFrame(tick);
-      };
-      playbackRafRef.current = requestAnimationFrame(tick);
-    } catch {
-      // Fall back to calm CSS animation if Web Audio API graph cannot attach
-    }
-  }, []);
+        const source = ctx.createMediaElementSource(audio);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 64;
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        playbackCtxRef.current = ctx;
+        waveformSourceRef.current = source;
+
+        runPlaybackAnalyserLoop(analyser);
+      } catch {
+        // Leave native HTMLAudioElement playback unaffected if Web Audio fails
+      }
+    },
+    [runPlaybackAnalyserLoop],
+  );
 
   const speakWithBrowserFallback = useCallback(
     (text: string, lang: SupportedLanguageCode, pace: number) => {
@@ -415,25 +442,58 @@ export function useVoiceEngine(options: UseVoiceEngineOptions) {
           return "text_only";
         }
 
-        const audioBlob = await response.blob();
+        const rawBlob = await response.blob();
+        if (rawBlob.size === 0) {
+          setVoiceState("ERROR");
+          setErrorMessage("Received empty audio from speech synthesis. Please retry.");
+          setRetryPayload({ kind: "tts", text, language: lang });
+          return "text_only";
+        }
+        const audioBlob = rawBlob.type
+          ? rawBlob
+          : new Blob([rawBlob], { type: "audio/mpeg" });
         const audioUrl = URL.createObjectURL(audioBlob);
-        const audio = new Audio(audioUrl);
+        const audio = new Audio();
         audio.preload = "auto";
 
         activeAudioUrlRef.current = audioUrl;
         activeAudioRef.current = audio;
 
         audio.onended = () => {
+          if (activeAudioRef.current !== audio) return;
           releaseAudioPlaybackResources();
           stopWaveformLoops();
           setVoiceState("IDLE");
         };
         audio.onerror = () => {
+          if (activeAudioRef.current !== audio) return;
+          const mediaError = audio.error;
           releaseAudioPlaybackResources();
           stopWaveformLoops();
+
+          // Ignore synthetic abort/empty-src errors triggered during teardown
+          if (!mediaError || mediaError.code === MediaError.MEDIA_ERR_ABORTED) {
+            setVoiceState("IDLE");
+            return;
+          }
+
+          if (currentOpts.allowBrowserSpeechFallback) {
+            const started = speakWithBrowserFallback(text, lang, currentOpts.pace);
+            if (started) return;
+          }
+
+          const reason =
+            mediaError.code === MediaError.MEDIA_ERR_DECODE
+              ? "The audio format could not be decoded by this browser."
+              : mediaError.code === MediaError.MEDIA_ERR_NETWORK
+                ? "A network error interrupted audio playback."
+                : "Audio format is not supported in this browser.";
           setVoiceState("ERROR");
-          setErrorMessage("Audio playback failed in this browser.");
+          setErrorMessage(reason);
+          setRetryPayload({ kind: "tts", text, language: lang });
         };
+
+        audio.src = audioUrl;
 
         setPlayback({
           hasAudio: true,
@@ -442,19 +502,34 @@ export function useVoiceEngine(options: UseVoiceEngineOptions) {
           source: "sarvam",
         });
         setVoiceState("SPEAKING");
-        startPlaybackAnalyser(audio);
 
         try {
           await audio.play();
-        } catch {
-          // Browser autoplay policy may require explicit user click to play
-          setPlayback({
-            hasAudio: true,
-            isPlaying: false,
-            isPaused: true,
-            source: "sarvam",
-          });
-          setVoiceState("IDLE");
+          void startPlaybackAnalyser(audio);
+        } catch (playErr) {
+          if (activeAudioRef.current !== audio) {
+            return "text_only";
+          }
+          // Autoplay blocked vs genuine decode error
+          if (playErr instanceof DOMException && playErr.name === "NotAllowedError") {
+            setPlayback({
+              hasAudio: true,
+              isPlaying: false,
+              isPaused: true,
+              source: "sarvam",
+            });
+            setVoiceState("IDLE");
+          } else if (currentOpts.allowBrowserSpeechFallback) {
+            releaseAudioPlaybackResources();
+            const started = speakWithBrowserFallback(text, lang, currentOpts.pace);
+            return started ? "browser_fallback" : "text_only";
+          } else {
+            releaseAudioPlaybackResources();
+            setVoiceState("ERROR");
+            setErrorMessage("Audio playback failed to start. Click Listen to try again.");
+            setRetryPayload({ kind: "tts", text, language: lang });
+            return "text_only";
+          }
         }
         return "sarvam";
       } catch (err) {

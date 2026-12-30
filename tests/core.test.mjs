@@ -103,6 +103,18 @@ test("Sarvam STT strips codec parameters from MediaRecorder MIME types", () => {
   assert.ok(voiceHookSource.includes('rawType.split(";")'));
 });
 
+test("voice engine detaches audio event handlers before clearing src on teardown", () => {
+  const voiceHookSource = readFileSync(
+    new URL("../src/hooks/useVoiceEngine.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(voiceHookSource.includes("audio.onended = null;"));
+  assert.ok(voiceHookSource.includes("audio.onerror = null;"));
+  assert.ok(voiceHookSource.includes('audio.removeAttribute("src")'));
+  assert.ok(voiceHookSource.includes("if (activeAudioRef.current !== audio) return;"));
+  assert.ok(voiceHookSource.includes('ctx.state !== "running"'));
+});
+
 test("JARVIS system prompt supports general-purpose AI Q&A alongside website actions", () => {
   const prompt = readFileSync(new URL("../src/lib/jarvis-prompt.ts", import.meta.url), "utf8");
   assert.ok(prompt.includes("Intelligence with elegance. Assistance without boundaries."));
